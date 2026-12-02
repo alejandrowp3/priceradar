@@ -6,6 +6,7 @@ import {
 import { StatCard } from "../../components/StatCard";
 import { EmptyState } from "../../components/EmptyState";
 import { ProvenanceNotice } from "../../components/ProvenanceNotice";
+import { SystemActions } from "../../components/SystemActions";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +23,15 @@ export default function SystemStatusPage() {
     Boolean(process.env.RAILWAY_SERVICE_ID) ||
     Boolean(process.env.RAILWAY_ENVIRONMENT);
   const hasWebAuth = Boolean(process.env.PRICERADAR_WEB_PASSWORD);
+  const activeProvider =
+    schedulerStatus?.activeProvider ??
+    process.env.PRICERADAR_PROVIDER ??
+    "rappi-public-ssr";
+  const telegramConfigured = Boolean(
+    process.env.PRICERADAR_TELEGRAM_BOT_TOKEN?.trim() &&
+    process.env.PRICERADAR_TELEGRAM_CHAT_ID?.trim(),
+  );
+  const webhookConfigured = Boolean(process.env.PRICERADAR_REPORT_WEBHOOK_URL?.trim());
   const allowedHosts =
     process.env.PRICERADAR_ALLOWED_HOSTS ?? "127.0.0.1, localhost (local mode)";
 
@@ -100,6 +110,13 @@ export default function SystemStatusPage() {
           subtitle={hasWebAuth ? "Acceso HTTPS protegido" : "Modo loopback sin clave"}
         />
       </div>
+
+      {/* On-Demand Scan & Report Exports (P6) */}
+      <SystemActions
+        activeProvider={activeProvider}
+        telegramConfigured={telegramConfigured}
+        webhookConfigured={webhookConfigured}
+      />
 
       {/* Infrastructure & Remote Session Section */}
       <section

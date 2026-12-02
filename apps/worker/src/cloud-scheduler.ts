@@ -9,7 +9,36 @@ import type {
   PersistApprovedBatchResult,
 } from "@priceradar/database";
 import type { DiscoveredListing } from "@priceradar/domain";
-import { FixtureCatalogProvider } from "@priceradar/providers";
+import {
+  FixtureCatalogProvider,
+  RappiPublicSsrProvider,
+  type CatalogProvider,
+} from "@priceradar/providers";
+import {
+  buildScanReport,
+  dispatchScanReportNotifications,
+  writeLatestReportFile,
+} from "./report-notifier.ts";
+
+export type CloudProviderMode = "rappi-public-ssr" | "fixture-colombia";
+
+export function resolveCloudProviderMode(
+  env: NodeJS.ProcessEnv = process.env,
+): CloudProviderMode {
+  const configured = env.PRICERADAR_PROVIDER?.trim().toLowerCase();
+  if (configured === "rappi-public-ssr" || configured === "rappi") {
+    return "rappi-public-ssr";
+  }
+  if (configured === "fixture-colombia" || configured === "fixture") {
+    return "fixture-colombia";
+  }
+  const isTestOrSimulatedCi =
+    env.CI === "true" ||
+    env.NODE_ENV === "test" ||
+    Boolean(env.VITEST) ||
+    env.PRICERADAR_PERSISTENCE_TIER === "SIMULATED_CI_VOLUME";
+  return isTestOrSimulatedCi ? "fixture-colombia" : "rappi-public-ssr";
+}
 
 export interface CloudSchedulerOptions {
   readonly dbPath?: string;
@@ -19,6 +48,9 @@ export interface CloudSchedulerOptions {
   readonly logger?: (message: string) => void;
   readonly leaseTtlMs?: number;
   readonly leaseRenewalIntervalMs?: number;
+  readonly providerMode?: CloudProviderMode;
+  readonly provider?: CatalogProvider;
+  readonly notificationFetchFn?: typeof fetch;
 }
 
 export interface CloudSchedulerStatus {
@@ -37,6 +69,7 @@ export interface CloudSchedulerStatus {
 }
 
 const VALID_TEST_CTX_HASH = "ctx-88be5762563932c5";
+const PUBLIC_SSR_CTX_HASH = "ctx-0000000000000001";
 
 export class CloudScheduler {
   private readonly dbPath: string;
@@ -46,6 +79,9 @@ export class CloudScheduler {
   private readonly logger: (message: string) => void;
   private readonly leaseTtlMs: number;
   private readonly leaseRenewalIntervalMs: number;
+  private readonly providerMode: CloudProviderMode;
+  private readonly customProvider: CatalogProvider | undefined;
+  private readonly notificationFetchFn: typeof fetch | undefined;
   private timer: NodeJS.Timeout | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private isScanning = false;
@@ -82,6 +118,15 @@ export class CloudScheduler {
     this.leaseTtlMs = options.leaseTtlMs ?? 60_000;
     this.leaseRenewalIntervalMs =
       options.leaseRenewalIntervalMs ?? Math.max(5_000, Math.floor(this.leaseTtlMs / 4));
+    this.customProvider = options.provider;
+    this.providerMode =
+      options.providerMode ??
+      (options.provider?.id === "rappi-public-ssr"
+        ? "rappi-public-ssr"
+        : options.provider
+          ? "fixture-colombia"
+          : resolveCloudProviderMode());
+    this.notificationFetchFn = options.notificationFetchFn;
   }
 
   public getStatus(): CloudSchedulerStatus {
@@ -99,7 +144,7 @@ export class CloudScheduler {
         ? { nextScheduledScanAt: this.nextScheduledScanAt }
         : {}),
       intervalMinutes: this.intervalMinutes,
-      activeProvider: "fixture-colombia",
+      activeProvider: this.providerMode,
       ...(this.lastErrorSummary ? { lastErrorSummary: this.lastErrorSummary } : {}),
     };
   }
@@ -248,9 +293,15 @@ export class CloudScheduler {
         }
       }, this.leaseRenewalIntervalMs);
 
-      const provider = new FixtureCatalogProvider();
+      const provider: CatalogProvider =
+        this.customProvider ??
+        (this.providerMode === "rappi-public-ssr"
+          ? new RappiPublicSsrProvider({ logger: this.logger })
+          : new FixtureCatalogProvider());
 
-      // Collect from fixture targets deterministically
+      const isPublicSsr = provider.id === "rappi-public-ssr";
+
+      // Collect from configured targets
       const targets = provider.getDefaultTargets();
       const allListings: DiscoveredListing[] = [];
 
@@ -263,7 +314,9 @@ export class CloudScheduler {
         allListings.push(...result.listings);
       }
 
-      this.simulationStep = (this.simulationStep + 1) % 3;
+      if (!isPublicSsr) {
+        this.simulationStep = (this.simulationStep + 1) % 3;
+      }
 
       // F7-09: Guard against lease expiration/theft prior to attempting persistence
       if (lockOwnershipLost || !repo.isWorkerLockHeldBy(lockKey, scanRunId)) {
@@ -272,40 +325,74 @@ export class CloudScheduler {
         );
       }
 
-      // F7-03: Explicitly synthetic demo context and unverified demo verdict
-      const context: SupervisedPersistenceContextInput = {
-        scanRunId,
-        observedAtIso: nowIso,
-        gateStatus: "VERIFIED_ACTIVE_SELECTION",
-        hasSecurityChallenge: false,
-        isLoginRequired: false,
-        isDeliveryContextVerified: false,
-        citySlug: "bogota",
-        cityName: "Bogotá D.C. (Demo)",
-        fulfillmentContextHash: VALID_TEST_CTX_HASH,
-        activeAddressSelection: "UNVERIFIED_SESSION_DEFAULT",
-        cityAndNeighborhoodMetadata: "SYNTHETIC_DEMO_CONTEXT",
-        servingStoreBranch: "DEMO_FIXTURE_STORE",
-        productCatalogContext: "SYNTHETIC_DEMO_CATALOG",
-        pricingVerificationVerdict: "UNVERIFIED_DEMO_FIXTURE",
-        navigationStates: {
-          ADDRESS_SELECTED: false,
-          STORE_OPENED_FROM_ADDRESS_CONTEXT: false,
-          CATALOG_VISIBLE_IN_SESSION: true,
-          ADDRESS_SPECIFIC_PRICING_VERIFIED: false,
-        },
-        candidatesDiscoveredCount: allListings.length,
-        skippedMalformedCount: 0,
-        duplicateSuppressedCount: 0,
-        listings: allListings,
-        isDemoFixture: true,
-        sourceView: {
-          viewKey: "/cloud-scheduled/fixture-colombia",
-          pageKind: "STORE_SUBPATH",
-          labelSource: "OWNER_PROVIDED",
-          ownerLabel: "Colección Programada en Nube (Demo Sintético)",
-        },
-      };
+      const context: SupervisedPersistenceContextInput = isPublicSsr
+        ? {
+            scanRunId,
+            observedAtIso: nowIso,
+            gateStatus: "VERIFIED_ACTIVE_SELECTION",
+            hasSecurityChallenge: false,
+            isLoginRequired: false,
+            isDeliveryContextVerified: false,
+            citySlug: "colombia-ssr",
+            cityName: "Colombia (Catálogo Público SSR)",
+            fulfillmentContextHash: PUBLIC_SSR_CTX_HASH,
+            activeAddressSelection: "UNVERIFIED_SESSION_DEFAULT",
+            cityAndNeighborhoodMetadata: "PUBLIC_SSR_CATALOG",
+            servingStoreBranch: "RAPPI_PUBLIC_STOREFRONT",
+            productCatalogContext: "PUBLIC_SSR_JSON_LD",
+            pricingVerificationVerdict: "UNVERIFIED_STATIC_SEO_PRICING",
+            navigationStates: {
+              ADDRESS_SELECTED: false,
+              STORE_OPENED_FROM_ADDRESS_CONTEXT: false,
+              CATALOG_VISIBLE_IN_SESSION: true,
+              ADDRESS_SPECIFIC_PRICING_VERIFIED: false,
+            },
+            candidatesDiscoveredCount: allListings.length,
+            skippedMalformedCount: 0,
+            duplicateSuppressedCount: 0,
+            listings: allListings,
+            isPublicStorefront: true,
+            sourceView: {
+              viewKey: "/cloud-scheduled/rappi-public-ssr",
+              pageKind: "STORE_SUBPATH",
+              labelSource: "OWNER_PROVIDED",
+              ownerLabel: "Colección Automática Rappi (Catálogo Público SSR)",
+            },
+          }
+        : {
+            // F7-03: Explicitly synthetic demo context and unverified demo verdict
+            scanRunId,
+            observedAtIso: nowIso,
+            gateStatus: "VERIFIED_ACTIVE_SELECTION",
+            hasSecurityChallenge: false,
+            isLoginRequired: false,
+            isDeliveryContextVerified: false,
+            citySlug: "bogota",
+            cityName: "Bogotá D.C. (Demo)",
+            fulfillmentContextHash: VALID_TEST_CTX_HASH,
+            activeAddressSelection: "UNVERIFIED_SESSION_DEFAULT",
+            cityAndNeighborhoodMetadata: "SYNTHETIC_DEMO_CONTEXT",
+            servingStoreBranch: "DEMO_FIXTURE_STORE",
+            productCatalogContext: "SYNTHETIC_DEMO_CATALOG",
+            pricingVerificationVerdict: "UNVERIFIED_DEMO_FIXTURE",
+            navigationStates: {
+              ADDRESS_SELECTED: false,
+              STORE_OPENED_FROM_ADDRESS_CONTEXT: false,
+              CATALOG_VISIBLE_IN_SESSION: true,
+              ADDRESS_SPECIFIC_PRICING_VERIFIED: false,
+            },
+            candidatesDiscoveredCount: allListings.length,
+            skippedMalformedCount: 0,
+            duplicateSuppressedCount: 0,
+            listings: allListings,
+            isDemoFixture: true,
+            sourceView: {
+              viewKey: "/cloud-scheduled/fixture-colombia",
+              pageKind: "STORE_SUBPATH",
+              labelSource: "OWNER_PROVIDED",
+              ownerLabel: "Colección Programada en Nube (Demo Sintético)",
+            },
+          };
 
       const persistResult = repo.persistApprovedInspectionBatch(context, {
         ownerConfirmed: true,
@@ -321,8 +408,33 @@ export class CloudScheduler {
       this.lastErrorSummary = persistResult.errorSummary ?? undefined;
 
       this.logger(
-        `Scheduled run '${scanRunId}' completed: ${persistResult.reason} (inserted ${String(persistResult.observationsInserted)} observations, ${String(persistResult.opportunitiesInserted)} opportunities).`,
+        `Scheduled run '${scanRunId}' (${provider.id}) completed: ${persistResult.reason} (inserted ${String(persistResult.observationsInserted)} observations, ${String(persistResult.opportunitiesInserted)} opportunities).`,
       );
+
+      // P6: Generate report file and dispatch automated notifications (non-fatal)
+      try {
+        const summary = repo.getDashboardSummary();
+        const activeOpps = repo.listActiveOpportunities({ pageSize: 10 });
+        const report = buildScanReport({
+          scanRunId,
+          providerId: provider.id,
+          persistResult,
+          summary,
+          activeOpportunities: activeOpps.items,
+        });
+        writeLatestReportFile(this.dbPath, report);
+        const delivery = await dispatchScanReportNotifications(report, {
+          logger: this.logger,
+          ...(this.notificationFetchFn ? { fetchFn: this.notificationFetchFn } : {}),
+        });
+        if (delivery.errors.length > 0) {
+          this.logger(`Notification warning: ${delivery.errors.join("; ")}`);
+        }
+      } catch (reportErr: unknown) {
+        this.logger(
+          `Warning: failed to generate or send scan report: ${reportErr instanceof Error ? reportErr.message : String(reportErr)}`,
+        );
+      }
 
       this.writeStatusFile();
       return persistResult;

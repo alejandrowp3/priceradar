@@ -1922,70 +1922,27 @@ describe("SqlitePrivateHistoryRepository — Phase P2 Storage, Privacy & Lifecyc
           categorySlug,
         });
 
-      const p1 = makeListingAt(
-        "p-1",
-        "Leche Entera 1000 ml",
-        4500,
-        "2026-11-08T10:00:00.000Z",
-        "lacteos",
-      );
-      const p2_v1 = makeListingAt(
-        "p-2",
-        "Yogurt Fresa 150 g",
-        3200,
-        "2026-11-08T10:00:00.000Z",
-        "lacteos",
-      );
-      const p3_v1 = makeListingAt(
-        "p-3",
-        "Queso Tajado 200 g",
-        8900,
-        "2026-11-08T10:00:00.000Z",
-        "lacteos",
-      );
+      const baseMs = Date.now() - 20 * 60_000;
+      const t1 = new Date(baseMs).toISOString();
+      const t2 = new Date(baseMs + 5 * 60_000).toISOString();
+      const t3 = new Date(baseMs + 10 * 60_000).toISOString();
 
-      const p2_v2 = makeListingAt(
-        "p-2",
-        "Yogurt Fresa 150 g",
-        3200,
-        "2026-11-08T10:05:00.000Z",
-        "lacteos",
-      );
-      const p3_v2 = makeListingAt(
-        "p-3",
-        "Queso Tajado 200 g",
-        8900,
-        "2026-11-08T10:05:00.000Z",
-        "lacteos",
-      );
-      const p4_v2 = makeListingAt(
-        "p-4",
-        "Jugo Naranja 1 L",
-        6500,
-        "2026-11-08T10:05:00.000Z",
-        "bebidas",
-      );
+      const p1 = makeListingAt("p-1", "Leche Entera 1000 ml", 4500, t1, "lacteos");
+      const p2_v1 = makeListingAt("p-2", "Yogurt Fresa 150 g", 3200, t1, "lacteos");
+      const p3_v1 = makeListingAt("p-3", "Queso Tajado 200 g", 8900, t1, "lacteos");
 
-      const p4_v3 = makeListingAt(
-        "p-4",
-        "Jugo Naranja 1 L",
-        6500,
-        "2026-11-08T10:10:00.000Z",
-        "bebidas",
-      );
-      const p5_v3 = makeListingAt(
-        "p-5",
-        "Café Molido 500 g",
-        28000,
-        "2026-11-08T10:10:00.000Z",
-        "despensa",
-      );
+      const p2_v2 = makeListingAt("p-2", "Yogurt Fresa 150 g", 3200, t2, "lacteos");
+      const p3_v2 = makeListingAt("p-3", "Queso Tajado 200 g", 8900, t2, "lacteos");
+      const p4_v2 = makeListingAt("p-4", "Jugo Naranja 1 L", 6500, t2, "bebidas");
+
+      const p4_v3 = makeListingAt("p-4", "Jugo Naranja 1 L", 6500, t3, "bebidas");
+      const p5_v3 = makeListingAt("p-5", "Café Molido 500 g", 28000, t3, "despensa");
 
       // Run 1: Store Root (p1, p2, p3)
       const res1 = repo.persistApprovedInspectionBatch(
         makeSupervisedBatchInput([p1, p2_v1, p3_v1], {
           scanRunId: "scan-view-root",
-          observedAtIso: "2026-11-08T10:00:00.000Z",
+          observedAtIso: t1,
           sourceView: {
             viewKey: "/tiendas/900130995-turbo-super",
             pageKind: "STORE_ROOT",
@@ -2004,7 +1961,7 @@ describe("SqlitePrivateHistoryRepository — Phase P2 Storage, Privacy & Lifecyc
       const res2 = repo.persistApprovedInspectionBatch(
         makeSupervisedBatchInput([p2_v2, p3_v2, p4_v2], {
           scanRunId: "scan-view-lacteos",
-          observedAtIso: "2026-11-08T10:05:00.000Z",
+          observedAtIso: t2,
           sourceView: {
             viewKey: "/tiendas/900130995-turbo-super/lacteos",
             pageKind: "STORE_SUBPATH",
@@ -2024,7 +1981,7 @@ describe("SqlitePrivateHistoryRepository — Phase P2 Storage, Privacy & Lifecyc
       const res3 = repo.persistApprovedInspectionBatch(
         makeSupervisedBatchInput([p4_v3, p5_v3], {
           scanRunId: "scan-view-despensa",
-          observedAtIso: "2026-11-08T10:10:00.000Z",
+          observedAtIso: t3,
           sourceView: {
             viewKey: "/tiendas/900130995-turbo-super/despensa",
             pageKind: "STORE_SUBPATH",
@@ -2071,7 +2028,7 @@ describe("SqlitePrivateHistoryRepository — Phase P2 Storage, Privacy & Lifecyc
       const replay2 = repo.persistApprovedInspectionBatch(
         makeSupervisedBatchInput([p2_v2, p3_v2, p4_v2], {
           scanRunId: "scan-view-lacteos",
-          observedAtIso: "2026-11-08T10:05:00.000Z",
+          observedAtIso: t2,
           sourceView: {
             viewKey: "/tiendas/900130995-turbo-super/lacteos",
             pageKind: "STORE_SUBPATH",

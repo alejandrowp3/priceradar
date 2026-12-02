@@ -39,17 +39,21 @@ This guide describes how to deploy PriceRadar to **Railway** in under 5 minutes 
 
 In the **Variables** tab of your service, add the following variables:
 
-| Variable                               | Recommended Value                | Purpose                                        |
-| :------------------------------------- | :------------------------------- | :--------------------------------------------- |
-| `NODE_ENV`                             | `production`                     | Enables production optimizations               |
-| `PRICERADAR_ENV`                       | `cloud`                          | Bypasses local desktop port constraints        |
-| `PRICERADAR_SQLITE_PATH`               | `/data/private-history.sqlite`   | Points SQLite to the persistent volume mount   |
-| `PRICERADAR_SCHEDULE_INTERVAL_MINUTES` | `60`                             | Background scan frequency (minutes)            |
-| `PRICERADAR_SCAN_ON_STARTUP`           | `true`                           | Runs an initial collection cycle on boot       |
-| `PRICERADAR_WEB_PASSWORD`              | `<your-private-password>`        | Secures dashboard access with HTTP Basic Auth  |
-| `PRICERADAR_ALLOWED_HOSTS`             | `*.railway.app,*.up.railway.app` | Allows your Railway HTTPS domain               |
-| `PRICERADAR_AUTH_SECRET`               | `<random-64-character-hex>`      | Cryptographic secret for session authorization |
-| `PRICERADAR_HMAC_SECRET`               | `<random-64-character-hex>`      | Fulfillment context HMAC hashing secret        |
+| Variable                               | Recommended Value                               | Purpose                                        |
+| :------------------------------------- | :---------------------------------------------- | :--------------------------------------------- |
+| `NODE_ENV`                             | `production`                                    | Enables production optimizations               |
+| `PRICERADAR_ENV`                       | `cloud`                                         | Bypasses local desktop port constraints        |
+| `PRICERADAR_SQLITE_PATH`               | `/data/private-history.sqlite`                  | Points SQLite to the persistent volume mount   |
+| `PRICERADAR_SCHEDULE_INTERVAL_MINUTES` | `60`                                            | Background scan frequency (minutes)            |
+| `PRICERADAR_SCAN_ON_STARTUP`           | `true`                                          | Runs an initial collection cycle on boot       |
+| `PRICERADAR_WEB_PASSWORD`              | `<your-private-password>`                       | Secures dashboard access with HTTP Basic Auth  |
+| `PRICERADAR_ALLOWED_HOSTS`             | `*.railway.app,*.up.railway.app`                | Allows your Railway HTTPS domain               |
+| `PRICERADAR_AUTH_SECRET`               | `<random-64-character-hex>`                     | Cryptographic secret for session authorization |
+| `PRICERADAR_HMAC_SECRET`               | `<random-64-character-hex>`                     | Fulfillment context HMAC hashing secret        |
+| `PRICERADAR_PROVIDER`                  | `rappi-public-ssr`                              | Reads real Rappi Colombia public SSR catalog   |
+| `PRICERADAR_RAPPI_STORE_SLUGS`         | `900130995-turbo-super,900054525-carulla-fresh` | Rappi stores scanned automatically each cycle  |
+| `PRICERADAR_TELEGRAM_BOT_TOKEN`        | _(optional)_                                    | Telegram bot token for automatic price reports |
+| `PRICERADAR_TELEGRAM_CHAT_ID`          | _(optional)_                                    | Your Telegram chat ID to receive reports       |
 
 _(Railway automatically injects `PORT`, `RAILWAY_ENVIRONMENT_NAME`, `RAILWAY_ENVIRONMENT_ID`, `RAILWAY_SERVICE_ID`, `RAILWAY_VOLUME_NAME`, and `RAILWAY_VOLUME_MOUNT_PATH`; no undocumented platform variables need to be configured manually)._
 

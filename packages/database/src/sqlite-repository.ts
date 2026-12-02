@@ -248,7 +248,10 @@ export type GeographicVerificationVerdictType =
   | "UNVERIFIED_DEMO_FIXTURE";
 
 export type ObservationProvenanceType =
-  "PRIVATE_AUTHENTICATED_SESSION_PROVISIONAL" | "LIVE_PRIVATE" | "DEMO_FIXTURE";
+  | "PRIVATE_AUTHENTICATED_SESSION_PROVISIONAL"
+  | "PUBLIC_STOREFRONT_UNAUTHENTICATED"
+  | "LIVE_PRIVATE"
+  | "DEMO_FIXTURE";
 
 export type OpportunityLifecycleStatus =
   "ACTIVE" | "SUPERSEDED" | "EXPIRED" | "DISMISSED";
@@ -282,6 +285,7 @@ export interface SupervisedPersistenceContextInput {
   readonly listings: readonly DiscoveredListing[];
   readonly sourceView?: SourceViewDescriptor;
   readonly isDemoFixture?: boolean;
+  readonly isPublicStorefront?: boolean;
 }
 
 export interface BatchPreviewItem {
@@ -831,7 +835,7 @@ CREATE TABLE IF NOT EXISTS fulfillment_contexts (
   verified_city_slug TEXT,
   verified_city_name TEXT,
   context_verification_status TEXT NOT NULL CHECK (
-    context_verification_status IN ('PROVISIONAL_SESSION_CONTEXT', 'VERIFIED_ADDRESS_CONTEXT', 'SYNTHETIC_DEMO_CONTEXT')
+    context_verification_status IN ('PROVISIONAL_SESSION_CONTEXT', 'VERIFIED_ADDRESS_CONTEXT', 'SYNTHETIC_DEMO_CONTEXT', 'PUBLIC_STOREFRONT_CONTEXT')
   ),
   active_address_evidence TEXT NOT NULL,
   city_metadata_evidence TEXT NOT NULL,
@@ -841,7 +845,8 @@ CREATE TABLE IF NOT EXISTS fulfillment_contexts (
     pricing_verification_verdict IN (
       'VERIFIED_ADDRESS_SPECIFIC_PRICING',
       'UNVERIFIED_BRANCH_OR_CATALOG_ASSOCIATION',
-      'UNVERIFIED_DEMO_FIXTURE'
+      'UNVERIFIED_DEMO_FIXTURE',
+      'UNVERIFIED_STATIC_SEO_PRICING'
     )
   ),
   first_seen_at TEXT NOT NULL,
@@ -852,6 +857,8 @@ CREATE TABLE IF NOT EXISTS fulfillment_contexts (
     (context_verification_status = 'VERIFIED_ADDRESS_CONTEXT' AND pricing_verification_verdict = 'VERIFIED_ADDRESS_SPECIFIC_PRICING')
     OR
     (context_verification_status = 'SYNTHETIC_DEMO_CONTEXT' AND pricing_verification_verdict = 'UNVERIFIED_DEMO_FIXTURE')
+    OR
+    (context_verification_status = 'PUBLIC_STOREFRONT_CONTEXT' AND pricing_verification_verdict = 'UNVERIFIED_STATIC_SEO_PRICING')
   )
 );
 
@@ -893,13 +900,14 @@ CREATE TABLE IF NOT EXISTS price_observations (
   ),
   observed_at TEXT NOT NULL,
   provenance TEXT NOT NULL CHECK (
-    provenance IN ('PRIVATE_AUTHENTICATED_SESSION_PROVISIONAL', 'LIVE_PRIVATE', 'DEMO_FIXTURE')
+    provenance IN ('PRIVATE_AUTHENTICATED_SESSION_PROVISIONAL', 'PUBLIC_STOREFRONT_UNAUTHENTICATED', 'LIVE_PRIVATE', 'DEMO_FIXTURE')
   ),
   geographic_verification_verdict TEXT NOT NULL CHECK (
     geographic_verification_verdict IN (
       'UNVERIFIED_BRANCH_OR_CATALOG_ASSOCIATION',
       'VERIFIED_ADDRESS_SPECIFIC_PRICING',
-      'UNVERIFIED_DEMO_FIXTURE'
+      'UNVERIFIED_DEMO_FIXTURE',
+      'UNVERIFIED_STATIC_SEO_PRICING'
     )
   ),
   serving_branch_evidence TEXT NOT NULL,
@@ -915,6 +923,8 @@ CREATE TABLE IF NOT EXISTS price_observations (
     (provenance = 'LIVE_PRIVATE' AND address_specific_pricing_verified = 1 AND geographic_verification_verdict = 'VERIFIED_ADDRESS_SPECIFIC_PRICING')
     OR
     (provenance = 'DEMO_FIXTURE' AND address_specific_pricing_verified = 0 AND geographic_verification_verdict = 'UNVERIFIED_DEMO_FIXTURE')
+    OR
+    (provenance = 'PUBLIC_STOREFRONT_UNAUTHENTICATED' AND address_specific_pricing_verified = 0 AND geographic_verification_verdict = 'UNVERIFIED_STATIC_SEO_PRICING')
   )
 );
 
@@ -951,13 +961,14 @@ CREATE TABLE IF NOT EXISTS opportunity_events (
   confidence TEXT NOT NULL CHECK (confidence IN ('LOW', 'MEDIUM', 'HIGH')),
   requires_verification INTEGER NOT NULL CHECK (requires_verification IN (0, 1)),
   provenance TEXT NOT NULL CHECK (
-    provenance IN ('PRIVATE_AUTHENTICATED_SESSION_PROVISIONAL', 'LIVE_PRIVATE', 'DEMO_FIXTURE')
+    provenance IN ('PRIVATE_AUTHENTICATED_SESSION_PROVISIONAL', 'PUBLIC_STOREFRONT_UNAUTHENTICATED', 'LIVE_PRIVATE', 'DEMO_FIXTURE')
   ),
   geographic_verification_verdict TEXT NOT NULL CHECK (
     geographic_verification_verdict IN (
       'UNVERIFIED_BRANCH_OR_CATALOG_ASSOCIATION',
       'VERIFIED_ADDRESS_SPECIFIC_PRICING',
-      'UNVERIFIED_DEMO_FIXTURE'
+      'UNVERIFIED_DEMO_FIXTURE',
+      'UNVERIFIED_STATIC_SEO_PRICING'
     )
   ),
   rationale_es_co TEXT NOT NULL,
@@ -1039,6 +1050,40 @@ export function evaluateBatchPersistenceEligibility(
       rejectionReason:
         "Se detectó un desafío de seguridad (WAF/CAPTCHA). Observación rechazada.",
       effectiveVerdict: context.pricingVerificationVerdict,
+    };
+  }
+
+  const isPublicStorefront =
+    context.isPublicStorefront === true ||
+    (context.listings.length > 0 &&
+      context.listings.every(
+        (l) => l.provenance === "PUBLIC_STOREFRONT_UNAUTHENTICATED",
+      ));
+
+  if (isPublicStorefront) {
+    if (context.listings.length === 0) {
+      return {
+        isEligible: false,
+        rejectionReason:
+          "No se encontraron productos válidos en el catálogo público SSR.",
+        effectiveVerdict: "UNVERIFIED_STATIC_SEO_PRICING",
+      };
+    }
+    if (
+      !context.fulfillmentContextHash ||
+      !OPAQUE_CONTEXT_ID_REGEX.test(context.fulfillmentContextHash)
+    ) {
+      return {
+        isEligible: false,
+        rejectionReason:
+          "Identificador de contexto público inválido (se requiere formato ctx-<16hex>).",
+        effectiveVerdict: "UNVERIFIED_STATIC_SEO_PRICING",
+      };
+    }
+    return {
+      isEligible: true,
+      effectiveProvenance: "PUBLIC_STOREFRONT_UNAUTHENTICATED",
+      effectiveVerdict: "UNVERIFIED_STATIC_SEO_PRICING",
     };
   }
 
@@ -2055,7 +2100,9 @@ export class SqlitePrivateHistoryRepository {
             ? "VERIFIED_ADDRESS_CONTEXT"
             : effectiveProvenance === "DEMO_FIXTURE"
               ? "SYNTHETIC_DEMO_CONTEXT"
-              : "PROVISIONAL_SESSION_CONTEXT";
+              : effectiveProvenance === "PUBLIC_STOREFRONT_UNAUTHENTICATED"
+                ? "PUBLIC_STOREFRONT_CONTEXT"
+                : "PROVISIONAL_SESSION_CONTEXT";
 
         this.db
           .prepare(
